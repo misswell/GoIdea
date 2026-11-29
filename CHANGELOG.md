@@ -11,6 +11,9 @@ The GitHub release notes, which **Help › What's New** shows, come from the
 - SSH configurations offer Test Connection and show the next step when authentication fails.
 - Remote Development offers retries for configuration, folder, backend and port errors.
 - Edit Configurations shows fields for Go, pytest, npm, Bun, Godot and shell commands.
+- Edit Configurations reports missing fields for the selected run type.
+- Completion suggestions show documentation only after the configured delay.
+- Remote recent projects reopen through their SSH, WSL or container target.
 
 ## 0.1.49
 

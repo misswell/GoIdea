@@ -435,3 +435,23 @@ func TestRerunFailedUsesTheSelectedChildTab(t *testing.T) {
 		t.Fatalf("selected child rerun args = %q", launched.Args)
 	}
 }
+
+func TestRunConfigDialogShowsMissingScriptPath(t *testing.T) {
+	hook := &runCfgHook{}
+	m := &Model{invokeHook: hook.hook, postHook: func(fn func()) { fn() }, ctx: context.Background()}
+	m.run.configs, _ = openidea.DecodeRunConfigs(mustJSON(t, []map[string]any{{
+		"id": "shell:run", "name": "Run script", "kind": "shell", "command": "bash", "args": []string{"test.sh"},
+		"params": map[string]string{"mode": "file", "path": "test.sh", "interpreter": "bash"},
+	}}))
+	m.OpenRunConfigs()
+	m.runCfgDlg.typeParams["path"] = ""
+	m.ApplyRunConfigs()
+	if len(hook.saved) != 0 {
+		t.Fatal("empty script path was saved")
+	}
+	view := ui.NewTester(func(c *ui.Context) { m.View(c) }, 1440, 900)
+	view.Frame()
+	if !view.HasText("Script path is required") {
+		t.Fatalf("required-field error was not drawn: %v", view.Texts())
+	}
+}

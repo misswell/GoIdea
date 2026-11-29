@@ -44,3 +44,28 @@ func TestGoBuildFormPreservesCwdAndProgramArgs(t *testing.T) {
 		t.Fatalf("unexpected result: %#v", got)
 	}
 }
+
+func TestValidateRunTypeFormVisibleRequiredFields(t *testing.T) {
+	cases := []struct {
+		name, kind, field, message string
+		params                     map[string]string
+	}{
+		{"shell file", "shell", "path", "Script path is required", map[string]string{"mode": "file", "interpreter": "bash"}},
+		{"shell text", "shell", "script", "Script text is required", map[string]string{"mode": "text", "path": "unused.sh"}},
+		{"program", "program", "program", "Executable is required", map[string]string{"arguments": "--help"}},
+		{"npm run", "npm", "script", "Script is required", map[string]string{"command": "run"}},
+		{"bun test", "bun", "script", "", map[string]string{"command": "test"}},
+		{"pytest", "pytest", "command", "Command is required", map[string]string{"command": " "}},
+		{"Go build", "go", "target", "Target is required", map[string]string{"goKind": "build", "scope": "file"}},
+		{"multiple Go test files", "go-test", "target", "Select one Go test file", map[string]string{"goKind": "test", "scope": "file", "target": "a_test.go|b_test.go"}},
+		{"multiple Go build files", "go", "target", "", map[string]string{"goKind": "build", "scope": "file", "target": "a.go|b.go"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ApplyRunTypeForm(&openidea.RunConfig{ID: "config", Name: tc.name, Kind: tc.kind}, tc.params)
+			if got := ValidateConfig(cfg, nil)[tc.field]; got != tc.message {
+				t.Fatalf("%s error = %q, want %q", tc.field, got, tc.message)
+			}
+		})
+	}
+}

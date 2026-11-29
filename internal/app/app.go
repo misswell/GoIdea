@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -68,8 +69,17 @@ func chooseStartup(
 	reopen bool,
 	freshSession bool,
 ) startupChoice {
-	explicitFiles = explicitLaunchPaths(explicitFiles)
 	root := strings.TrimSpace(explicitRoot)
+	if target, remoteRoot, remote := parseRemoteProjectLocation(root); remote {
+		remoteSession := &openidea.RemoteSession{Target: target, Root: remoteRoot}
+		if len(explicitFiles) == 0 && !freshSession && reopen && session.Remote != nil &&
+			session.ProjectLocation() == remoteProjectLocation(target, remoteRoot) {
+			remoteSession = session.Remote
+			explicitFiles = session.Files
+		}
+		return startupChoice{root: remoteRoot, files: filesInsideRemoteProject(remoteRoot, explicitFiles), remote: remoteSession}
+	}
+	explicitFiles = explicitLaunchPaths(explicitFiles)
 	if root != "" && filepath.IsAbs(root) {
 		root = realPath(filepath.Clean(root))
 	} else {
@@ -92,6 +102,13 @@ func chooseStartup(
 			root:   session.Root,
 			files:  append([]string(nil), session.Files...),
 			remote: session.Remote,
+		}
+	}
+	if target, remoteRoot, remote := parseRemoteProjectLocation(session.Root); remote {
+		return startupChoice{
+			root:   remoteRoot,
+			files:  filesInsideRemoteProject(remoteRoot, session.Files),
+			remote: &openidea.RemoteSession{Target: target, Root: remoteRoot},
 		}
 	}
 	return startupChoice{
@@ -135,6 +152,21 @@ func filesInsideProject(root string, paths []string) []string {
 		}
 	}
 	return normalizeFiles(files)
+}
+
+func filesInsideRemoteProject(root string, files []string) []string {
+	var inside []string
+	root = path.Clean(root)
+	prefix := strings.TrimRight(root, "/") + "/"
+	for _, file := range files {
+		if validRemoteServerPath(file) {
+			file = path.Clean(file)
+			if file != root && strings.HasPrefix(file, prefix) && !slices.Contains(inside, file) {
+				inside = append(inside, file)
+			}
+		}
+	}
+	return inside
 }
 
 // Tab is one open file: its backend document, the editor state editing the
@@ -1324,9 +1356,9 @@ func (m *Model) start() {
 	)
 	m.startUpdateChecks()
 	if choice.remote != nil {
-		m.remote.restoreFiles = append([]string(nil), choice.files...)
 		m.setStartPhase("opening")
 		m.post(func() {
+			m.remote.restoreFiles = append([]string(nil), choice.files...)
 			m.openRemoteLocation(choice.remote.Target, choice.remote.Root)
 		})
 		return
@@ -1388,6 +1420,15 @@ func (m *Model) Root() string {
 	m.rootMu.RLock()
 	defer m.rootMu.RUnlock()
 	return m.root
+}
+
+// ProjectLocation identifies the open project for callers on the window thread.
+func (m *Model) ProjectLocation() string {
+	root := m.Root()
+	if remoteConnected(m) && m.remote.session.Root == root {
+		return remoteProjectLocation(m.remote.session.Target, root)
+	}
+	return root
 }
 
 func (m *Model) setRoot(root string) {
@@ -1481,7 +1522,18 @@ func (m *Model) OpenRecentProject(dir string) {
 }
 
 func (m *Model) openRecentProject(dir string) {
-	if m == nil || strings.TrimSpace(dir) == "" || m.recentOpenInFlight != "" {
+	dir = strings.TrimSpace(dir)
+	if m == nil || dir == "" || m.recentOpenInFlight != "" {
+		return
+	}
+	if location, remote := CanonicalRemoteProjectLocation(dir); remote {
+		if !m.focusOpenProject(location) {
+			m.confirmSwitchWithFiles(location, nil)
+		}
+		return
+	}
+	if looksLikeRemoteProjectLocation(dir) {
+		m.notifyRecentOpenFailure(dir, errors.New("The remote project location is invalid"))
 		return
 	}
 	clean := realPath(dir)
@@ -1498,9 +1550,10 @@ func (m *Model) openRecentProject(dir string) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(m.workspaceContext(), 8*time.Second)
+	probeBackend := m.mgr != nil && !remoteConnected(m)
 	go func() {
 		defer cancel()
-		if m.mgr != nil {
+		if probeBackend {
 			if raw, err := m.mgr.Invoke(ctx, Window, "fs_read_dir", map[string]any{"path": clean}); err == nil {
 				var entries []json.RawMessage
 				if json.Unmarshal(raw, &entries) == nil {
@@ -1598,7 +1651,7 @@ func (m *Model) notifyRecentOpenFailure(dir string, err error) {
 	remove := func(model *Model) { model.removeRecentProject(dir) }
 	m.notifyError(
 		"recent.open:"+dir,
-		"Cannot open "+filepath.Base(dir),
+		"Cannot open "+recentProjectName(dir),
 		body,
 		notifyAction{label: "Remove from Recent Projects", run: remove},
 	)
@@ -1621,16 +1674,17 @@ func (m *Model) removeRecentProject(dir string) {
 	if dir == "" {
 		return
 	}
-	clean := realPath(dir)
 	kept := m.recents[:0]
 	for _, project := range m.recents {
-		if realPath(project.Path) != clean {
+		if sameRecentProjectLocation(dir, project.Path) {
+			delete(m.welcomeBranches, project.Path)
+			delete(m.welcomeBranchLoading, project.Path)
+		} else {
 			kept = append(kept, project)
 		}
 	}
 	m.recents = kept
-	delete(m.welcomeBranches, dir)
-	delete(m.welcomeBranchLoading, dir)
+	m.windowMenuChanged()
 	m.saveRecents()
 	m.invalidate()
 }
@@ -1639,7 +1693,7 @@ func (m *Model) removeRecentProject(dir string) {
 // project switch. LightEdit uses it to turn the current standalone file's
 // directory into a project without losing the file from the editor.
 func (m *Model) confirmSwitchWithFiles(dir string, files []string) {
-	if m.Root() != "" && dir != m.Root() {
+	if m.Root() != "" && dir != m.ProjectLocation() {
 		switch openProjectWindowPolicy(m.prefs.System.openProjectIn()) {
 		case "new":
 			if m.openProjectInNativeWindow(dir, files) {
@@ -1678,7 +1732,7 @@ func (m *Model) askOpenProjectWindow(dir string, files []string) {
 	go func() {
 		res, err := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent: m.win, Type: mygo.MessageInfo, Title: "Open Project",
-			Message: "Open " + filepath.Base(dir) + " in a new window?",
+			Message: "Open " + recentProjectName(dir) + " in a new window?",
 			Detail:  "The current project can stay open in its own window.",
 			Buttons: []string{"New Window", "Current Window", "Cancel"}, DefaultButton: 0, CancelButton: 2,
 		})
@@ -1729,7 +1783,7 @@ func (m *Model) confirmSwitchDirect(dir string, files []string) {
 		return
 	}
 	target, remoteRoot, remote := parseRemoteProjectLocation(dir)
-	if !remote && dir == m.Root() {
+	if dir == m.ProjectLocation() {
 		if len(files) == 0 {
 			return
 		}
@@ -1749,6 +1803,10 @@ func (m *Model) confirmSwitchAfterLeaveGuard(
 	remote bool,
 ) {
 	if remote {
+		if m.remote.busy {
+			return
+		}
+		m.remote.restoreFiles = filesInsideRemoteProject(remoteRoot, files)
 		m.openRemoteLocation(target, remoteRoot)
 		return
 	}

@@ -454,7 +454,7 @@ func (m *Model) welcomeRecentRow(c *ui.Context, oi oiColors, mt recentMatch, sel
 	dir := mt.project.Path
 	name := mt.project.Name
 	if name == "" {
-		name = filepath.Base(dir)
+		name = recentProjectName(dir)
 	}
 	r := ui.Row(c.Key("welcomeRecent:"+dir)).Padding(8, 10).Gap(12).
 		AlignItems(ui.Start).Radius(8)
@@ -470,7 +470,7 @@ func (m *Model) welcomeRecentRow(c *ui.Context, oi oiColors, mt recentMatch, sel
 		recentProjectTile(c, name)
 		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 			m.welcomeName(c, oi, name, mt.nameIdx)
-			ui.Text(c, shortenHome(dir)).FontSize(12).TextColor(oi.textSubtle).
+			ui.Text(c, recentProjectDisplayPath(mt.project)).FontSize(12).TextColor(oi.textSubtle).
 				SingleLine().Ellipsis("…")
 			if branch := m.branchOf(dir); branch != "" {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -574,12 +574,12 @@ func (m *Model) welcomeRecentMenu(menu *ui.Menu, dir string, before ...func()) {
 		action()
 	}
 	if menu.Item("Open").Chosen() {
-		run(func() { m.confirmSwitch(dir) })
+		run(func() { m.OpenRecentProject(dir) })
 	}
 	if menu.Item("Open in New Window").Chosen() {
 		run(func() { m.OpenRecentInNewWindow(dir) })
 	}
-	if _, _, remote := parseRemoteProjectLocation(dir); !remote {
+	if !looksLikeRemoteProjectLocation(dir) {
 		current := ""
 		for _, project := range m.recents {
 			if project.Path == dir {
@@ -607,7 +607,7 @@ func (m *Model) welcomeRecentMenu(menu *ui.Menu, dir string, before ...func()) {
 			}
 		})
 	}
-	if _, _, remote := parseRemoteProjectLocation(dir); !remote && menu.Item(revealLabel()).Chosen() {
+	if !looksLikeRemoteProjectLocation(dir) && menu.Item(revealLabel()).Chosen() {
 		run(func() { revealPath(dir) })
 	}
 	if menu.Item("Copy Path").Chosen() {
@@ -652,6 +652,9 @@ func openAccelerator() string {
 // branchOf is the branch of a recent project, read once in the background;
 // "" until known, and for folders that are not work trees.
 func (m *Model) branchOf(dir string) string {
+	if looksLikeRemoteProjectLocation(dir) {
+		return ""
+	}
 	if b, ok := m.welcomeBranches[dir]; ok {
 		return b
 	}
@@ -1075,21 +1078,7 @@ func (m *Model) welcomeRemoveDialog(c *ui.Context, oi oiColors) {
 // forgetProject drops a folder from the recent projects and from the
 // session, so it stays gone at the next start.
 func (m *Model) forgetProject(dir string) {
-	if dir == "" {
-		return
-	}
-	kept := m.recents[:0]
-	for _, p := range m.recents {
-		if p.Path != dir {
-			kept = append(kept, p)
-		}
-	}
-	m.recents = kept
-	delete(m.welcomeBranches, dir)
-	delete(m.welcomeBranchLoading, dir)
-	m.windowMenuChanged()
-	m.saveRecents()
-	m.invalidate()
+	m.removeRecentProject(dir)
 }
 
 // saveRecents writes the recent projects and their groups through the one

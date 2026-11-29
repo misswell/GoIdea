@@ -1,8 +1,6 @@
 package app
 
 import (
-	"path/filepath"
-
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,7 +28,7 @@ func (m *Model) recentProjectsMatches() []recentMatch {
 	if m.recentProjectsPopup == nil {
 		return nil
 	}
-	return m.filteredRecentsFor(m.recentProjectsPopup.query, m.Root())
+	return m.filteredRecentsFor(m.recentProjectsPopup.query, m.ProjectLocation())
 }
 
 func (m *Model) stepRecentProjects(delta int) {
@@ -146,7 +144,7 @@ func (m *Model) recentProjectsRows(c *ui.Context, oi oiColors, p *recentProjects
 		project := match.project
 		name := project.Name
 		if name == "" {
-			name = filepath.Base(project.Path)
+			name = recentProjectName(project.Path)
 		}
 		row := ui.Row(c.Key("recent-project:"+project.Path)).Height(40).
 			Padding(0, 10).Gap(10).AlignItems(ui.Center).Radius(6)
@@ -168,7 +166,7 @@ func (m *Model) recentProjectsRows(c *ui.Context, oi oiColors, p *recentProjects
 						ui.Text(c, branch).FontSize(11).TextColor(oi.textSubtle).SingleLine()
 					}
 				})
-				ui.Text(c, shortenHome(project.Path)).FontSize(11).
+				ui.Text(c, recentProjectDisplayPath(project)).FontSize(11).
 					TextColor(oi.textSubtle).SingleLine().Ellipsis("…")
 			})
 			more := ui.ButtonBase(c.Key("recent-project-more:"+project.Path)).

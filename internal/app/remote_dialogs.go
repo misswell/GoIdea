@@ -27,13 +27,14 @@ func (m *Model) remoteSecretDialog(c *ui.Context, p *ui.Theme) {
 				ui.Spacer(c)
 				ui.Button(c, "Connect").Disabled(strings.TrimSpace(state.secretValue) == "").
 					OnClick(m.submitRemoteSecret)
-				ui.Button(c, "Cancel").OnClick(func() { state.secretOpen = false })
+				ui.Button(c, "Cancel").OnClick(func() { open = false })
 			})
 		})
 	})
 	if !open || dialog.Dismissed() {
 		state.secretOpen = false
 		state.secretValue = ""
+		m.endRemoteStartup()
 	}
 }
 
@@ -54,12 +55,13 @@ func (m *Model) remoteTrustDialog(c *ui.Context, p *ui.Theme) {
 			ui.Row(c).AlignItems(ui.Center).Children(func() {
 				ui.Spacer(c)
 				ui.Button(c, "Trust and Connect").OnClick(m.submitRemoteHostTrust)
-				ui.Button(c, "Cancel").OnClick(func() { state.trustOpen = false })
+				ui.Button(c, "Cancel").OnClick(func() { open = false })
 			})
 		})
 	})
 	if !open || dialog.Dismissed() {
 		state.trustOpen = false
+		m.endRemoteStartup()
 	}
 }
 

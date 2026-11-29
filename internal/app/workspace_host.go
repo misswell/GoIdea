@@ -253,7 +253,7 @@ func (m *Model) openProjectWindows() []WorkspaceWindow {
 	}
 	if root := m.Root(); root != "" {
 		return []WorkspaceWindow{{
-			ID: "current", Title: m.projectLabel(), Root: root,
+			ID: "current", Title: m.projectLabel(), Root: m.ProjectLocation(),
 			Branch: m.branchLabel(), Selected: true,
 		}}
 	}
@@ -268,7 +268,7 @@ func (m *Model) focusOpenProject(path string) bool {
 		return host.FocusOpenProject(m, path)
 	}
 	for _, window := range m.openProjectWindows() {
-		if workspacePathEqual(window.Root, path) {
+		if sameRecentProjectLocation(window.Root, path) {
 			if window.ID != "current" {
 				return m.focusWorkspaceWindow(window.ID)
 			}

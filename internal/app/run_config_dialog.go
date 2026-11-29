@@ -677,6 +677,9 @@ func (d *runConfigDlg) runTypeTextField(
 			d.typeParams[key] = value
 		}
 	})
+	if message := d.errs[key]; message != "" {
+		ui.Text(c, message).FontSize(12).TextColor(p.Danger)
+	}
 }
 
 func (d *runConfigDlg) runTypeTextArea(
@@ -692,6 +695,9 @@ func (d *runConfigDlg) runTypeTextArea(
 			d.typeParams[key] = value
 		}
 	})
+	if message := d.errs[key]; message != "" {
+		ui.Text(c, message).FontSize(12).TextColor(p.Danger)
+	}
 }
 
 func (d *runConfigDlg) runTypeSelectField(

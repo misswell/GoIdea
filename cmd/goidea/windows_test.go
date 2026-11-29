@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"mayoi/internal/app"
+	"mayoi/internal/openidea"
 )
 
 func TestSecondaryProjectWindowsShareTheBackendDataRoot(t *testing.T) {
@@ -241,5 +242,64 @@ func TestCanonicalProjectPathIsAbsoluteAndStable(t *testing.T) {
 	got := canonicalProjectPath(filepath.Join(root, ".", "child", ".."))
 	if got != canonicalProjectPath(root) || !filepath.IsAbs(got) {
 		t.Fatalf("canonical path = %q from %q", got, root)
+	}
+}
+
+func TestProjectWindowAtKeepsRemoteTargetAndRootIdentity(t *testing.T) {
+	local := &nativeProjectWindow{model: &app.Model{}, win: &mygo.Window{}}
+	local.model.SetRootForTest("/srv/app")
+	first := &nativeProjectWindow{root: "ssh://first/srv/app", model: &app.Model{}, win: &mygo.Window{}}
+	second := &nativeProjectWindow{root: "ssh://second/srv/app", model: &app.Model{}, win: &mygo.Window{}}
+	wsl := &nativeProjectWindow{root: "wsl://Ubuntu/srv/app", model: &app.Model{}, win: &mygo.Window{}}
+	host := &nativeWindowHost{windows: []*nativeProjectWindow{local, first, second, wsl}}
+	for path, want := range map[string]*nativeProjectWindow{
+		"/srv/app":                       local,
+		"ssh://first/srv/app":            first,
+		"ssh://second/srv/app":           second,
+		"ssh://first/srv/other":          nil,
+		`\\wsl.localhost\Ubuntu\srv\app`: wsl,
+	} {
+		if got := host.projectWindowAt(path); got != want {
+			t.Errorf("window for %q = %p, want %p", path, got, want)
+		}
+	}
+}
+
+func TestNativeWorkspaceRestoreKeepsRemoteURIsAndMigratesSavedRoots(t *testing.T) {
+	dir := t.TempDir()
+	sessionPath := filepath.Join(dir, "session.json")
+	root := "/srv/goidea-test/" + filepath.Base(dir)
+	legacy := app.Session{
+		Root: root,
+		Remote: &openidea.RemoteSession{
+			Target: openidea.RemoteTarget{Kind: openidea.RemoteTargetSSH, Config: "first"},
+			Root:   root,
+		},
+	}
+	if err := legacy.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	host := &nativeWindowHost{base: app.Config{SessionPath: sessionPath, DataDir: dir}}
+	path := filepath.Join(dir, "windows.json")
+	workspace := app.ProjectWindowWorkspace{
+		Active: "window-2",
+		Windows: []app.ProjectWindowRecord{
+			{ID: "main", Root: root},
+			{ID: "window-2", Root: `\\wsl$\Ubuntu\srv\app`},
+			{ID: "missing", Root: filepath.Join(dir, "missing")},
+		},
+	}
+	if err := workspace.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if !host.prepareWorkspaceRestore(app.LoadProjectWindowWorkspace(path)) {
+		t.Fatal("workspace restore was skipped")
+	}
+	want := []app.ProjectWindowRecord{
+		{ID: "main", Root: "ssh://first" + root},
+		{ID: "window-2", Root: "wsl://Ubuntu/srv/app"},
+	}
+	if !slices.Equal(host.restoreWindows, want) || host.restoreActive != "window-2" {
+		t.Fatalf("restore windows = %+v, active = %q", host.restoreWindows, host.restoreActive)
 	}
 }

@@ -382,53 +382,41 @@ func (m *Model) openRemoteLocation(target openidea.RemoteTarget, remoteRoot stri
 		return
 	}
 	generation := m.remote.generation
+	onRemote := remoteConnected(m)
+	m.remote.busy = true
+	m.remote.busyLabel = "Loading SSH configurations…"
+	m.invalidate()
 	go func() {
 		ctx, cancel := context.WithTimeout(m.remoteBaseContext(), 20*time.Second)
 		defer cancel()
-		raw, err := m.invoke(ctx, "settings_get_global", nil)
-		if err != nil {
-			m.post(func() {
-				if m.remote.generation != generation {
-					return
-				}
-				m.remote.connectErr = "Could not read SSH configurations: " + err.Error()
-				m.OpenRemoteConnectDialog()
-			})
-			return
-		}
-		configs, err := openidea.DecodeSSHConfigurations(raw)
-		if err != nil {
-			m.post(func() {
-				if m.remote.generation != generation {
-					return
-				}
-				m.remote.connectErr = "Could not read SSH configurations: " + err.Error()
-				m.OpenRemoteConnectDialog()
-			})
-			return
-		}
-		var selected *openidea.SSHConfiguration
-		for i := range configs {
-			if configs[i].ID == target.Config {
-				config := configs[i]
-				selected = &config
-				break
-			}
+		raw, err := m.invokeForLocalRemoteSetup(ctx, onRemote, "settings_get_global", nil)
+		var configs []openidea.SSHConfiguration
+		if err == nil {
+			configs, err = openidea.DecodeSSHConfigurations(raw)
 		}
 		m.post(func() {
 			if m.remote.generation != generation {
 				return
 			}
-			m.remote.sshConfigs = configs
-			m.remote.configsLoaded = true
-			if selected == nil {
+			m.remote.busy = false
+			m.remote.busyLabel = ""
+			if err != nil {
+				m.remote.connectErr = "Could not read SSH configurations: " + err.Error()
+			} else {
+				m.remote.sshConfigs = configs
+				m.remote.configsLoaded = true
+				for i, config := range configs {
+					if config.ID == target.Config {
+						m.remote.sshConfigID = config.ID
+						m.remote.sshChoice = remoteSSHConfigurationChoices(configs)[i]
+						m.requestRemoteConnection(target, remoteRoot, config)
+						return
+					}
+				}
 				m.remote.connectErr = "The SSH configuration " + target.Config + " no longer exists."
-				m.OpenRemoteConnectDialog()
-				return
 			}
-			m.remote.sshConfigID = selected.ID
-			m.remote.sshChoice = remoteSSHConfigurationChoices(configs)[indexOfSSHConfig(configs, selected.ID)]
-			m.requestRemoteConnection(target, remoteRoot, *selected)
+			m.reportRemoteLocationOpenFailure(target, remoteRoot, errors.New(m.remote.connectErr))
+			m.invalidate()
 		})
 	}()
 }
@@ -598,6 +586,8 @@ func (m *Model) startRemoteConnection(
 
 	previousRoot := m.Root()
 	previousFiles := m.openProjectFiles()
+	onRemote := remoteConnected(m)
+	previousBackend := state.backend
 	ctx, cancel := context.WithTimeout(m.remoteBaseContext(), 15*time.Minute)
 	run := &remoteConnectionRun{
 		cancel:        cancel,
@@ -622,15 +612,17 @@ func (m *Model) startRemoteConnection(
 			})
 		}
 		if target.Kind == openidea.RemoteTargetDevContainer {
-			if err := m.requireLocalDevContainerTrust(ctx, requested); err != nil {
+			if err := m.requireLocalDevContainerTrust(ctx, target, onRemote); err != nil {
 				m.post(func() {
 					if state.generation != generation {
 						return
 					}
 					state.busy = false
+					state.busyLabel = ""
 					state.progress = nil
 					state.connection = nil
 					state.connectErr = err.Error()
+					m.reportRemoteLocationOpenFailure(target, requested, err)
 					m.invalidate()
 				})
 				return
@@ -648,6 +640,9 @@ func (m *Model) startRemoteConnection(
 				state.progress = nil
 				state.connection = nil
 				m.handleRemoteConnectError(err, target, requested, config)
+				if !state.secretOpen && !state.trustOpen {
+					m.reportRemoteLocationOpenFailure(target, requested, err)
+				}
 				m.invalidate()
 			})
 			return
@@ -665,6 +660,7 @@ func (m *Model) startRemoteConnection(
 				state.progress = nil
 				state.connection = nil
 				state.connectErr = "The GoIDEA backend manager is unavailable."
+				m.reportRemoteLocationOpenFailure(target, requested, errors.New(state.connectErr))
 				m.invalidate()
 			})
 			return
@@ -689,6 +685,7 @@ func (m *Model) startRemoteConnection(
 				state.progress = nil
 				state.connection = nil
 				state.connectErr = "Could not start the remote backend: " + err.Error()
+				m.reportRemoteLocationOpenFailure(target, requested, err)
 				m.restoreAfterRemoteFailure(previousRoot, previousFiles)
 			})
 			return
@@ -715,6 +712,7 @@ func (m *Model) startRemoteConnection(
 				state.connection = nil
 				state.connectErr = "The project could not be opened on " +
 					remoteTargetDisplay(target) + ": " + err.Error()
+				m.reportRemoteLocationOpenFailure(target, requested, err)
 				m.restoreAfterRemoteFailure(previousRoot, previousFiles)
 			})
 			return
@@ -726,6 +724,9 @@ func (m *Model) startRemoteConnection(
 		}
 		if server := m.mgr.Server(); server != nil {
 			session.Commands = server.Commands()
+		}
+		if previousBackend != nil {
+			previousBackend.closeForwards()
 		}
 		forwardErr := backend.forwardConfiguredPorts()
 		m.post(func() {
@@ -778,6 +779,7 @@ func (m *Model) cancelRemoteConnection() {
 			if run.transportAttempted {
 				m.restoreAfterRemoteFailure(run.previousRoot, run.previousFiles)
 			}
+			m.endRemoteStartup()
 			m.status = "Remote connection cancelled."
 			m.invalidate()
 		})
@@ -911,13 +913,17 @@ func (m *Model) finishRemoteConnection(
 	state.connection = nil
 	m.resetRemoteProjectState()
 	m.resetProjectState(session.Root)
+	state.backend = backend
+	state.session = &session
 	m.setRoot(session.Root)
+	if previousRoot == session.Root {
+		m.workspaceStateChanged()
+	}
 	m.startupPending = false
+	m.busy = false
 	m.showingWelcome = false
 	m.tree = nil
 	m.tabs, m.active = nil, 0
-	state.backend = backend
-	state.session = &session
 	state.ports = nil
 	state.portsErr = ""
 	if forwardErr != nil {
@@ -1313,6 +1319,7 @@ func (m *Model) remoteBackendUnavailable(message string, err error) {
 	m.showingWelcome = true
 	m.status = "Open a Java project"
 	m.banner = state.connectErr
+	m.endRemoteStartup()
 	m.saveSession()
 	m.setStartPhase("ready")
 	m.DockShow(remoteDevelopmentWindow)
@@ -1334,11 +1341,57 @@ func (m *Model) ReopenInContainer() {
 	m.requestRemoteConnection(target, root, openidea.SSHConfiguration{})
 }
 
-func (m *Model) requireLocalDevContainerTrust(ctx context.Context, folder string) error {
-	if m.mgr == nil {
-		return fmt.Errorf("The GoIDEA backend manager is unavailable.")
+func (m *Model) endRemoteStartup() {
+	if m.startupPending {
+		m.startupPending = false
+		m.busy = false
+		m.remote.restoreFiles = nil
+		m.setStartPhase("ready")
+		m.workspaceStateChanged()
 	}
-	raw, err := m.mgr.Invoke(ctx, Window, "project_trust_status", map[string]any{"path": folder})
+}
+
+func (m *Model) reportRemoteLocationOpenFailure(target openidea.RemoteTarget, root string, err error) {
+	location := remoteProjectLocation(target, root)
+	startup := m.startupPending
+	m.endRemoteStartup()
+	m.remote.restoreFiles = nil
+	for _, project := range m.recents {
+		if project.Path == location {
+			m.notifyRecentOpenFailure(location, err)
+			return
+		}
+	}
+	if startup {
+		m.notifyError("remote.open:"+location, "Cannot open "+recentProjectName(location), err.Error())
+	}
+}
+
+// Remote setup reads this machine's settings and trust decisions. When the
+// window already uses a remote backend, query a temporary local process.
+func (m *Model) invokeForLocalRemoteSetup(
+	ctx context.Context, onRemote bool, command string, args any,
+) (json.RawMessage, error) {
+	if m.invokeHook != nil || !onRemote && m.mgr != nil {
+		return m.invoke(ctx, command, args)
+	}
+	if !onRemote {
+		return nil, errors.New("The GoIDEA backend manager is unavailable")
+	}
+	server, err := openidea.Launch(ctx, openidea.LaunchConfig{
+		ServerPath: m.cfg.ServerPath, Home: m.cfg.Home, Log: m.cfg.Log,
+		MinVersion: m.cfg.ServerMinVersion, ExpectedSHA256: m.cfg.ServerSHA256,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer server.Close()
+	return server.Invoke(ctx, Window, command, args)
+}
+
+func (m *Model) requireLocalDevContainerTrust(ctx context.Context, target openidea.RemoteTarget, onRemote bool) error {
+	folder := target.Folder
+	raw, err := m.invokeForLocalRemoteSetup(ctx, onRemote, "project_trust_status", map[string]any{"path": folder})
 	if err != nil {
 		return fmt.Errorf("Could not check whether %s is trusted: %w", folder, err)
 	}
@@ -1635,15 +1688,9 @@ func (m *Model) rememberRemoteProject(session openidea.RemoteSession) {
 	location := remoteProjectLocation(session.Target, session.Root)
 	entry := RecentProject{
 		Path: location, Name: name, OpenedAt: time.Now().UnixMilli(),
-		Remote: remoteTargetDisplay(session.Target),
+		Remote: remoteTargetDisplay(session.Target), RemoteHost: session.Host,
 	}
-	list := []RecentProject{entry}
-	for _, project := range m.recents {
-		if project.Path != location {
-			list = append(list, project)
-		}
-	}
-	m.recents = normalizeRecentProjects(list)
+	m.setRecentGroupsAndProjects(m.recentGroups, append([]RecentProject{entry}, m.recents...))
 }
 
 func remoteProjectLocation(target openidea.RemoteTarget, root string) string {
@@ -1653,14 +1700,38 @@ func remoteProjectLocation(target openidea.RemoteTarget, root string) string {
 	case openidea.RemoteTargetWSL:
 		return "wsl://" + url.PathEscape(target.Distro) + ensureRemoteAbsolutePath(root)
 	case openidea.RemoteTargetDevContainer:
-		authority := url.PathEscape(target.Folder)
+		authority := escapeRemoteLocationAuthority(target.Folder)
 		if target.Config != "" {
-			authority += ":" + url.PathEscape(target.Config)
+			authority += ":" + escapeRemoteLocationAuthority(target.Config)
 		}
 		return "devcontainer://" + authority + ensureRemoteAbsolutePath(root)
 	default:
 		return root
 	}
+}
+
+func escapeRemoteLocationAuthority(s string) string {
+	return strings.ReplaceAll(url.PathEscape(s), ":", "%3A")
+}
+
+// CanonicalRemoteProjectLocation preserves the target and server root. It
+// converts older WSL network paths to the URI used for native window identity.
+func CanonicalRemoteProjectLocation(location string) (string, bool) {
+	target, root, ok := parseRemoteProjectLocation(strings.TrimSpace(location))
+	if !ok {
+		return "", false
+	}
+	return remoteProjectLocation(target, root), true
+}
+
+func looksLikeRemoteProjectLocation(location string) bool {
+	if strings.HasPrefix(location, "ssh://") || strings.HasPrefix(location, "wsl://") ||
+		strings.HasPrefix(location, "devcontainer://") {
+		return true
+	}
+	slashed := strings.ToLower(strings.ReplaceAll(location, `\`, "/"))
+	return slashed == "//wsl$" || slashed == "//wsl.localhost" ||
+		strings.HasPrefix(slashed, "//wsl$/") || strings.HasPrefix(slashed, "//wsl.localhost/")
 }
 
 func ensureRemoteAbsolutePath(root string) string {
@@ -1684,7 +1755,21 @@ func parseRemoteProjectLocation(location string) (openidea.RemoteTarget, string,
 			return openidea.RemoteTarget{}, "", false
 		}
 		authority, remoteRoot := rest[:slash], rest[slash:]
-		name, config, _ := strings.Cut(authority, ":")
+		name, config := authority, ""
+		if scheme == "devcontainer://" {
+			// Older GoIDEA sessions left a Windows drive colon unescaped.
+			offset := 0
+			if len(authority) >= 5 && authority[1] == ':' {
+				separator := strings.ToLower(authority[2:5])
+				if separator == "%5c" || separator == "%2f" {
+					offset = 2
+				}
+			}
+			if colon := strings.IndexByte(authority[offset:], ':'); colon >= 0 {
+				colon += offset
+				name, config = authority[:colon], authority[colon+1:]
+			}
+		}
 		name, err := url.PathUnescape(name)
 		if err != nil {
 			return openidea.RemoteTarget{}, "", false
@@ -1693,16 +1778,19 @@ func parseRemoteProjectLocation(location string) (openidea.RemoteTarget, string,
 		if err != nil {
 			return openidea.RemoteTarget{}, "", false
 		}
+		var target openidea.RemoteTarget
 		switch scheme {
 		case "ssh://":
-			return openidea.RemoteTarget{Kind: openidea.RemoteTargetSSH, Config: name}, remoteRoot, true
+			target = openidea.RemoteTarget{Kind: openidea.RemoteTargetSSH, Config: name}
 		case "wsl://":
-			return openidea.RemoteTarget{Kind: openidea.RemoteTargetWSL, Distro: name}, remoteRoot, true
+			target = openidea.RemoteTarget{Kind: openidea.RemoteTargetWSL, Distro: name}
 		default:
-			return openidea.RemoteTarget{
-				Kind: openidea.RemoteTargetDevContainer, Folder: name, Config: config,
-			}, remoteRoot, true
+			target = openidea.RemoteTarget{Kind: openidea.RemoteTargetDevContainer, Folder: name, Config: config}
 		}
+		if target.Validate() != nil || !validRemoteServerPath(remoteRoot) {
+			return openidea.RemoteTarget{}, "", false
+		}
+		return target, remoteRoot, true
 	}
 	return openidea.RemoteTarget{}, "", false
 }

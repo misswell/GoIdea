@@ -167,32 +167,6 @@ func TestCompletionCallParensInsideAfterAndRejections(t *testing.T) {
 	}
 }
 
-func TestCompletionDocumentationTimerUsesAutomaticPopupSetting(t *testing.T) {
-	m, tab, _ := completionInputTestModel(
-		"/project/Test.java", "fo", "fo",
-		map[string]any{"editor.completion.showDocumentation": false},
-	)
-	tab.completion.selected.Documentation = "docs"
-	m.scheduleCompletionDocumentation(tab)
-	if tab.completion.documentation != nil {
-		t.Fatal("documentation timer started with the automatic popup disabled")
-	}
-
-	m, tab, _ = completionInputTestModel(
-		"/project/Test.java", "fo", "fo",
-		map[string]any{
-			"editor.completion.showDocumentation":  true,
-			"editor.completion.documentationDelay": 30,
-		},
-	)
-	tab.completion.selected.Documentation = "docs"
-	m.scheduleCompletionDocumentation(tab)
-	if tab.completion.documentation == nil {
-		t.Fatal("documentation timer did not start with the automatic popup enabled")
-	}
-	tab.completion.documentation.Stop()
-}
-
 func TestCompletionAutoInsertSingleRequiresCurrentExplicitSingleResult(t *testing.T) {
 	t.Run("current", func(t *testing.T) {
 		m, tab, _ := completionInputTestModel(

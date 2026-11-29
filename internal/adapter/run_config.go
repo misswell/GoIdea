@@ -872,6 +872,9 @@ func ValidateConfig(config *openidea.RunConfig, all []*openidea.RunConfig) Confi
 	for key, value := range MissingBuildToolParams(config) {
 		errs[key] = value
 	}
+	for key, value := range missingRunTypeParams(config) {
+		errs[key] = value
+	}
 	for _, task := range config.BeforeLaunch {
 		switch task.Kind {
 		case "run":

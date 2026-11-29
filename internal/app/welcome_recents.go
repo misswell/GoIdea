@@ -7,6 +7,7 @@ package app
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -29,8 +30,7 @@ func sessionRecents(s Session) []RecentProject {
 	out := make([]RecentProject, 0, len(s.RecentProjects))
 	now := time.Now().UnixMilli()
 	for i, path := range s.RecentProjects {
-		out = append(out, RecentProject{Path: path, Name: filepath.Base(path),
-			OpenedAt: now - int64(i)*1000})
+		out = append(out, RecentProject{Path: path, OpenedAt: now - int64(i)*1000})
 	}
 	return normalizeStoredRecents(s.RecentGroups, out)
 }
@@ -42,6 +42,51 @@ func recentPaths(list []RecentProject) []string {
 		out = append(out, p.Path)
 	}
 	return out
+}
+
+func recentProjectName(location string) string {
+	target, root, remote := parseRemoteProjectLocation(location)
+	if !remote {
+		return filepath.Base(location)
+	}
+	if name := path.Base(path.Clean(root)); name != "/" {
+		return name
+	}
+	return target.Label()
+}
+
+func recentProjectDisplayPath(project RecentProject) string {
+	target, root, remote := parseRemoteProjectLocation(project.Path)
+	if !remote {
+		return shortenHome(project.Path)
+	}
+	host := project.RemoteHost
+	if host == "" {
+		host = target.Folder
+	}
+	if host == "" {
+		host = target.Label()
+	}
+	return host + ":" + root
+}
+
+func recentProjectSearchPath(project RecentProject) string {
+	if looksLikeRemoteProjectLocation(project.Path) {
+		return recentProjectDisplayPath(project)
+	}
+	return project.Path
+}
+
+func sameRecentProjectLocation(first, second string) bool {
+	if first == "" || second == "" {
+		return false
+	}
+	if looksLikeRemoteProjectLocation(first) || looksLikeRemoteProjectLocation(second) {
+		a, aRemote := CanonicalRemoteProjectLocation(first)
+		b, bRemote := CanonicalRemoteProjectLocation(second)
+		return first == second || aRemote && bRemote && a == b
+	}
+	return realPath(first) == realPath(second)
 }
 
 // recentMatch is one row of the filtered list: the project, the letters the
@@ -113,15 +158,14 @@ func (m *Model) filteredRecents() []recentMatch {
 // hiding one path as the File › Open Recent popup hides the current project.
 func (m *Model) filteredRecentsFor(query, exclude string) []recentMatch {
 	q := strings.ToLower(strings.TrimSpace(query))
+	if canonical, remote := CanonicalRemoteProjectLocation(exclude); remote {
+		exclude = canonical
+	}
 	if q == "" {
 		out := make([]recentMatch, 0, len(m.recents))
 		for _, p := range m.recents {
 			if exclude != "" && p.Path == exclude {
 				continue
-			}
-			name := p.Name
-			if name == "" {
-				name = filepath.Base(p.Path)
 			}
 			out = append(out, recentMatch{project: p})
 		}
@@ -134,7 +178,7 @@ func (m *Model) filteredRecentsFor(query, exclude string) []recentMatch {
 		}
 		name := p.Name
 		if name == "" {
-			name = filepath.Base(p.Path)
+			name = recentProjectName(p.Path)
 		}
 		// Group names match too, so typing a group lists its projects.
 		if p.Group != "" && strings.Contains(strings.ToLower(p.Group), q) {
@@ -142,7 +186,7 @@ func (m *Model) filteredRecentsFor(query, exclude string) []recentMatch {
 			continue
 		}
 		nameIdx, nameScore, nameOK := fuzzySubsequence(q, name)
-		pathIdx, pathScore, pathOK := fuzzySubsequence(q, p.Path)
+		pathIdx, pathScore, pathOK := fuzzySubsequence(q, recentProjectSearchPath(p))
 		if !nameOK && !pathOK {
 			continue
 		}
@@ -273,6 +317,10 @@ func normalizeRecentGroups(groups []RecentGroup, projects []RecentProject) ([]Re
 	seenPaths := make(map[string]bool, len(projects))
 	deduped := projects[:0]
 	for _, project := range projects {
+		if location, remote := CanonicalRemoteProjectLocation(project.Path); remote {
+			project.Path = location
+			project.Group = ""
+		}
 		if project.Path == "" || seenPaths[project.Path] {
 			continue
 		}
@@ -416,18 +464,13 @@ func (m *Model) MoveRecentToGroup(path, group string) {
 	if path == "" {
 		return
 	}
-	remote := false
-	for _, project := range m.recents {
-		if project.Path == path {
-			remote = project.Remote != "" ||
-				strings.HasPrefix(path, "ssh://") ||
-				strings.HasPrefix(path, "wsl://") ||
-				strings.HasPrefix(path, "devcontainer://")
-			break
-		}
-	}
-	if remote {
+	if looksLikeRemoteProjectLocation(path) {
 		return
+	}
+	for _, project := range m.recents {
+		if project.Path == path && project.Remote != "" {
+			return
+		}
 	}
 	if group != "" {
 		if _, _, ok := m.recentGroupNamed(group); !ok {
@@ -455,20 +498,19 @@ func (m *Model) OpenRecentInNewWindow(path string) {
 	if path == "" {
 		return
 	}
-	if strings.HasPrefix(path, "ssh://") ||
-		strings.HasPrefix(path, "wsl://") ||
-		strings.HasPrefix(path, "devcontainer://") ||
-		strings.HasPrefix(strings.ReplaceAll(path, `\`, "/"), "//wsl$") ||
-		strings.HasPrefix(strings.ReplaceAll(path, `\`, "/"), "//wsl.localhost") {
-		if _, _, remote := parseRemoteProjectLocation(path); !remote {
-			m.status = "The remote project location is invalid"
-			m.invalidate()
-			return
+	if location, remote := CanonicalRemoteProjectLocation(path); remote {
+		if !m.openProjectInNativeWindow(location, nil) {
+			if m.workspaceHost == nil {
+				m.confirmSwitchDirect(location, nil)
+			} else {
+				m.status = "Could not open another project window"
+				m.invalidate()
+			}
 		}
-		if !m.openProjectInNativeWindow(path, nil) {
-			target, root, _ := parseRemoteProjectLocation(path)
-			m.openRemoteLocation(target, root)
-		}
+		return
+	}
+	if looksLikeRemoteProjectLocation(path) {
+		m.notifyRecentOpenFailure(path, fmt.Errorf("The remote project location is invalid"))
 		return
 	}
 	if !m.RunActionWithArg("file.openInNewWindow", path) {

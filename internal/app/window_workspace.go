@@ -70,9 +70,13 @@ func normalizeProjectWindowWorkspace(w ProjectWindowWorkspace) ProjectWindowWork
 			continue
 		}
 		seen[record.ID] = true
-		record.Root = filepath.Clean(record.Root)
-		if record.Root == "." {
-			record.Root = ""
+		if location, remote := CanonicalRemoteProjectLocation(record.Root); remote {
+			record.Root = location
+		} else {
+			record.Root = filepath.Clean(record.Root)
+			if record.Root == "." {
+				record.Root = ""
+			}
 		}
 		windows = append(windows, record)
 	}

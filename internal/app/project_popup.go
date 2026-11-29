@@ -79,11 +79,11 @@ func projectPopupEntriesFor(m *Model, query string) []projectPopupEntry {
 		if strings.TrimSpace(window.Root) == "" {
 			continue
 		}
-		path := filepath.Clean(window.Root)
+		path := projectPopupLocation(window.Root)
 		openPaths[path] = true
 		name := window.Title
 		if name == "" {
-			name = filepath.Base(path)
+			name = recentProjectName(path)
 		}
 		openRecents = append(openRecents, RecentProject{
 			Path: path, Name: name, Branch: window.Branch,
@@ -92,7 +92,7 @@ func projectPopupEntriesFor(m *Model, query string) []projectPopupEntry {
 	openMatches := filterProjectPopupRecents(openRecents, query)
 	recent := make([]RecentProject, 0, len(m.recents))
 	for _, project := range m.recents {
-		path := filepath.Clean(project.Path)
+		path := projectPopupLocation(project.Path)
 		if openPaths[path] {
 			continue
 		}
@@ -127,6 +127,13 @@ func projectPopupEntriesFor(m *Model, query string) []projectPopupEntry {
 	return entries
 }
 
+func projectPopupLocation(location string) string {
+	if path, remote := CanonicalRemoteProjectLocation(location); remote {
+		return path
+	}
+	return filepath.Clean(location)
+}
+
 func filterProjectPopupRecents(projects []RecentProject, query string) []recentMatch {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" {
@@ -140,7 +147,7 @@ func filterProjectPopupRecents(projects []RecentProject, query string) []recentM
 	for _, project := range projects {
 		project = projectWithDisplayName(project)
 		nameIdx, nameScore, nameOK := fuzzySubsequence(query, project.Name)
-		pathIdx, pathScore, pathOK := fuzzySubsequence(query, project.Path)
+		pathIdx, pathScore, pathOK := fuzzySubsequence(query, recentProjectSearchPath(project))
 		if !nameOK && !pathOK {
 			continue
 		}
@@ -166,7 +173,7 @@ func filterProjectPopupRecents(projects []RecentProject, query string) []recentM
 
 func projectWithDisplayName(project RecentProject) RecentProject {
 	if strings.TrimSpace(project.Name) == "" {
-		project.Name = filepath.Base(project.Path)
+		project.Name = recentProjectName(project.Path)
 	}
 	return project
 }
@@ -472,7 +479,7 @@ func (m *Model) projectPopupRow(
 							TextColor(oi.textSubtle).SingleLine().Ellipsis("…")
 					}
 				})
-				m.projectPopupHighlightedText(c, oi, shortenHome(entry.project.Path),
+				m.projectPopupHighlightedText(c, oi, recentProjectDisplayPath(entry.project),
 					entry.match.pathIdx, 11, map[bool]ui.Color{
 						false: oi.textSubtle, true: oi.accent,
 					})

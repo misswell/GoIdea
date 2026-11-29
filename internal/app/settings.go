@@ -107,12 +107,13 @@ type StoredNotification struct {
 
 // RecentProject is one project of the Welcome screen.
 type RecentProject struct {
-	Path     string `json:"path"`
-	Name     string `json:"name,omitempty"`
-	OpenedAt int64  `json:"openedAt,omitempty"`
-	Branch   string `json:"branch,omitempty"`
-	Remote   string `json:"remote,omitempty"`
-	Group    string `json:"group,omitempty"`
+	Path       string `json:"path"`
+	Name       string `json:"name,omitempty"`
+	OpenedAt   int64  `json:"openedAt,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	Remote     string `json:"remote,omitempty"`
+	RemoteHost string `json:"remoteHost,omitempty"`
+	Group      string `json:"group,omitempty"`
 }
 
 // RecentGroup is one Welcome group: the heading the recent list shows and
@@ -145,42 +146,41 @@ func normalizeRecentRows(list []RecentProject) []RecentProject {
 func normalizeRecentProjectsOnDisk(list []RecentProject, checkDisk bool) []RecentProject {
 	seen := map[string]bool{}
 	out := make([]RecentProject, 0, len(list))
+	var localCount, remoteCount int
 	for _, p := range list {
+		location, remote := CanonicalRemoteProjectLocation(p.Path)
+		if remote {
+			p.Path = location
+			p.Group = ""
+		}
 		if p.Path == "" || seen[p.Path] {
 			continue
 		}
-		remote := strings.HasPrefix(p.Path, "ssh://") ||
-			strings.HasPrefix(p.Path, "wsl://") ||
-			strings.HasPrefix(p.Path, "devcontainer://")
 		if checkDisk && !remote {
+			if looksLikeRemoteProjectLocation(p.Path) {
+				continue
+			}
 			if st, err := os.Stat(p.Path); err != nil || !st.IsDir() {
 				continue
 			}
 		}
-		if remote && p.Name == "" {
-			name := path.Base(strings.TrimRight(p.Path, "/"))
-			if name == "." || name == "/" || name == "" {
-				continue
-			}
-			p.Name = name
-		}
 		if p.Name == "" {
-			p.Name = filepath.Base(p.Path)
+			p.Name = recentProjectName(p.Path)
 		}
 		if p.Name == "" || p.Name == "." || p.Name == "/" {
 			continue
 		}
 		seen[p.Path] = true
-		if p.Group == "" {
-			ungrouped := 0
-			for _, kept := range out {
-				if kept.Group == "" {
-					ungrouped++
-				}
-			}
-			if ungrouped >= maxRecentProjects {
+		if remote {
+			if remoteCount == maxRemoteRecentProjects {
 				continue
 			}
+			remoteCount++
+		} else if p.Group == "" {
+			if localCount == maxRecentProjects {
+				continue
+			}
+			localCount++
 		}
 		out = append(out, p)
 	}
@@ -349,6 +349,7 @@ func normalizeLayout(l Layout) Layout {
 // maxRecentProjects is how many folders the Welcome screen keeps, as
 // OpenIDEA's Projects page does.
 const maxRecentProjects = 12
+const maxRemoteRecentProjects = 20
 
 // maxLayouts bounds the remembered layouts, as maxRecentProjects bounds the
 // folders; the oldest ones go first.
@@ -511,6 +512,14 @@ func LoadSession(path string) Session {
 		s.RecentProjects = recentPaths(s.Recents)
 	}
 	return s
+}
+
+// ProjectLocation returns the saved project identity, including its remote target.
+func (s Session) ProjectLocation() string {
+	if s.Remote != nil && s.Remote.Root == s.Root && s.Root != "" {
+		return remoteProjectLocation(s.Remote.Target, s.Remote.Root)
+	}
+	return s.Root
 }
 
 // Save writes the session atomically: a crash mid-write leaves the previous

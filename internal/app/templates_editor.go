@@ -22,9 +22,10 @@ type templateCompletionAction struct {
 }
 
 type completionInfo struct {
-	Template *templateCompletionAction
-	LSP      *openidea.CompletionItem
-	Replace  *completionReplacement
+	Template      *templateCompletionAction
+	LSP           *openidea.CompletionItem
+	Replace       *completionReplacement
+	Documentation string
 }
 
 // completionReplacement is a completion that replaces the backend's complete
@@ -36,23 +37,24 @@ type completionReplacement struct {
 }
 
 type completionTracking struct {
-	version          uint64
-	cursor           int
-	start            int
-	infos            map[string]completionInfo
-	selected         *editor.Completion
-	open             bool
-	generation       uint64
-	explicit         bool
-	focused          bool
-	itemCount        int
-	selectedIndex    int
-	lastSelected     int
-	autoTimer        *time.Timer
-	autoKey          string
-	documentation    *time.Timer
-	documentationKey string
-	consumeText      string
+	version        uint64
+	cursor         int
+	start          int
+	infos          map[string]completionInfo
+	selected       *editor.Completion
+	open           bool
+	generation     uint64
+	explicit       bool
+	focused        bool
+	itemCount      int
+	selectedIndex  int
+	lastSelected   int
+	autoTimer      *time.Timer
+	autoKey        string
+	documentation  *completionDocumentationRequest
+	lookupRendered bool
+	lookupBounds   ui.Rect
+	consumeText    string
 }
 
 func completionTrackKey(item editor.Completion) string {
@@ -242,11 +244,21 @@ func (m *Model) showTrackedCompletions(
 		return
 	}
 	old := t.completion
-	if old.autoTimer != nil {
-		old.autoTimer.Stop()
-	}
-	if old.documentation != nil {
-		old.documentation.Stop()
+	m.cancelCompletionTimers(t)
+	// Keep documentation out of MyGo's immediate text footer. The lookup
+	// still draws and accepts its rows through the default renderer.
+	for i := range items {
+		if items[i].Documentation == "" {
+			continue
+		}
+		if infos == nil {
+			infos = make(map[string]completionInfo)
+		}
+		key := completionTrackKey(items[i])
+		info := infos[key]
+		info.Documentation = items[i].Documentation
+		infos[key] = info
+		items[i].Documentation = ""
 	}
 	generation := old.generation + 1
 	explicit := req.Explicit
@@ -299,6 +311,7 @@ func (m *Model) showCompletionResults(
 	start, items, infos = m.mergeTemplateCompletions(t, req, start, items, infos)
 	items = m.applyCompletionSettings(req.Prefix, items)
 	if len(items) == 0 {
+		m.cancelCompletionTimers(t)
 		t.completion.open = false
 		return
 	}
@@ -313,6 +326,8 @@ func (m *Model) renderedCompletion(c *ui.Context, panel ui.Element, menu *editor
 	}
 	track := &t.completion
 	track.open = true
+	track.lookupRendered = true
+	track.lookupBounds = panel.Bounds()
 	if t.doc != nil && t.state != nil {
 		track.version = t.doc.Buffer().Version()
 		track.cursor = t.state.Cursor()
@@ -346,7 +361,10 @@ func (m *Model) selectedCompletion(t *Tab) (editor.Completion, completionInfo, b
 		return editor.Completion{}, completionInfo{}, false
 	}
 	info, tracked := t.completion.infos[completionTrackKey(item)]
-	return item, info, tracked
+	if info.Documentation != "" {
+		item.Documentation = info.Documentation
+	}
+	return item, info, tracked || item.Documentation != ""
 }
 
 func (m *Model) currentSelectedCompletion(t *Tab) (editor.Completion, bool) {
@@ -489,10 +507,7 @@ func (m *Model) cancelCompletionTimers(t *Tab) {
 		t.completion.autoTimer.Stop()
 		t.completion.autoTimer = nil
 	}
-	if t.completion.documentation != nil {
-		t.completion.documentation.Stop()
-		t.completion.documentation = nil
-	}
+	m.stopCompletionDocumentation(t)
 }
 
 func (m *Model) stopSingleCompletion(t *Tab) {
@@ -528,58 +543,6 @@ func (m *Model) scheduleSingleCompletion(t *Tab) {
 				return
 			}
 			m.acceptCurrentCompletion(t, "")
-		})
-	})
-}
-
-func (m *Model) completionHasDocumentation(t *Tab, item editor.Completion) bool {
-	if t == nil || strings.TrimSpace(item.Documentation) != "" {
-		return strings.TrimSpace(item.Documentation) != ""
-	}
-	info, ok := t.completion.infos[completionTrackKey(item)]
-	return ok && info.LSP != nil && info.LSP.Documentation != nil
-}
-
-func (m *Model) stopCompletionDocumentation(t *Tab) {
-	if t != nil && t.completion.documentation != nil {
-		t.completion.documentation.Stop()
-		t.completion.documentation = nil
-		t.completion.documentationKey = ""
-	}
-}
-
-func (m *Model) scheduleCompletionDocumentation(t *Tab) {
-	if t == nil || !m.completionShowDocumentation() || t.completion.selected == nil {
-		m.stopCompletionDocumentation(t)
-		return
-	}
-	item := *t.completion.selected
-	key := completionTrackKey(item)
-	if t.completion.documentation != nil && t.completion.documentationKey == key {
-		return
-	}
-	m.stopCompletionDocumentation(t)
-	if !m.completionHasDocumentation(t, item) {
-		return
-	}
-	generation := t.completion.generation
-	version := t.completion.version
-	cursor := t.completion.cursor
-	t.completion.documentationKey = key
-	t.completion.documentation = time.AfterFunc(m.completionDocumentationDelay(), func() {
-		m.post(func() {
-			if !m.tabOpen(t) || t.completion.generation != generation ||
-				t.completion.version != version || t.completion.cursor != cursor ||
-				t.completion.documentationKey != key {
-				return
-			}
-			current, info, ok := m.selectedCompletion(t)
-			if !ok || completionTrackKey(current) != key ||
-				strings.TrimSpace(current.Documentation) == "" &&
-					(info.LSP == nil || info.LSP.Documentation == nil) {
-				return
-			}
-			m.quickCompletionDocumentation(t, current, info)
 		})
 	})
 }

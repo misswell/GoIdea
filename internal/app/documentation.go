@@ -37,6 +37,7 @@ type documentationState struct {
 	pending      *documentationView
 	cancel       context.CancelFunc
 	popupFocused bool
+	automatic    bool
 	focus        ui.Handle
 	dockFocus    ui.Handle
 }
@@ -106,9 +107,12 @@ func (m *Model) closeDocumentationPopup() {
 	if d.popup == nil {
 		return
 	}
-	m.finishDocumentationRequest()
+	if d.pending == d.popup {
+		m.finishDocumentationRequest()
+	}
 	d.popup, d.tab, d.anchor = nil, nil, ui.Rect{}
 	d.popupFocused = false
+	d.automatic = false
 	d.focus.CancelFocus()
 	m.invalidate()
 }
@@ -130,6 +134,7 @@ func (m *Model) dockDocumentation() {
 	d.window = *d.popup
 	d.popup, d.tab, d.anchor = nil, nil, ui.Rect{}
 	d.popupFocused = false
+	d.automatic = false
 	d.focus.CancelFocus()
 	d.dockFocus.Focus()
 	m.invalidate()
@@ -152,6 +157,8 @@ func (m *Model) QuickDocumentation() {
 			m.dockDocumentation()
 			return
 		}
+		// A requested popup keeps its focus when MyGo closes the lookup.
+		d.automatic = false
 		d.focus.Focus()
 		m.invalidate()
 		return
@@ -162,6 +169,7 @@ func (m *Model) QuickDocumentation() {
 	}
 	if item, info, ok := m.selectedCompletion(t); ok &&
 		(info.LSP != nil || strings.TrimSpace(item.Documentation) != "") {
+		m.stopCompletionDocumentation(t)
 		m.quickCompletionDocumentation(t, item, info)
 		return
 	}
@@ -226,8 +234,7 @@ func (m *Model) quickCompletionDocumentation(t *Tab, item editor.Completion, inf
 		view = &documentationView{}
 		d.popup, d.tab, d.offset, d.version = view, t, offset, version
 	}
-	if info.LSP == nil || strings.TrimSpace(item.Documentation) != "" ||
-		info.LSP.Documentation != nil {
+	if info.LSP == nil || info.LSP.Server == 0 || hasCompletionDocumentation(item, info.LSP) {
 		entry := documentationEntry{blocks: completionDocumentationBlocks(item, info.LSP, t.doc.Info().Language)}
 		if len(entry.blocks) == 0 {
 			view.message = "No documentation found"
@@ -238,39 +245,22 @@ func (m *Model) quickCompletionDocumentation(t *Tab, item editor.Completion, inf
 		return
 	}
 	source := *info.LSP
-	resolveData := strings.TrimSpace(string(source.Data))
-	if resolveData == "" || resolveData == "null" || source.Server == 0 {
-		entry := documentationEntry{blocks: completionDocumentationBlocks(item, &source, t.doc.Info().Language)}
-		if len(entry.blocks) == 0 {
-			view.message = "No documentation found"
-		} else {
-			view.push(entry)
-		}
-		m.invalidate()
-		return
-	}
-
 	docID := t.doc.ID()
 	root := m.Root()
+	generation := t.completion.generation
 	selected := completionTrackKey(item)
 	resolveKey := completionResolveKey(&source)
 	language := t.doc.Info().Language
 	id, ctx := m.beginDocumentationRequest(view)
 	go func() {
-		resolved, err := m.documentationResolveCompletion(ctx, docID, source)
-		entry := documentationEntry{
-			blocks: completionDocumentationBlocks(item, &source, language),
-		}
-		if err == nil {
-			entry.blocks = completionDocumentationBlocks(item, &resolved, language)
-		}
+		entry, err := m.resolveCompletionDocumentation(ctx, docID, item, source, language)
 		m.post(func() {
 			if d.request != id {
 				return
 			}
 			m.completeDocumentationRequest()
 			current, currentInfo, selectedNow := m.selectedCompletion(t)
-			stale := m.Root() != root || m.tab() != t ||
+			stale := m.Root() != root || m.tab() != t || t.completion.generation != generation ||
 				t.doc.Buffer().Version() != version || t.state.Cursor() != offset ||
 				!selectedNow || currentInfo.LSP == nil ||
 				completionTrackKey(current) != selected ||
@@ -295,6 +285,23 @@ func (m *Model) quickCompletionDocumentation(t *Tab, item editor.Completion, inf
 			m.invalidate()
 		})
 	}()
+}
+
+func hasCompletionDocumentation(item editor.Completion, source *openidea.CompletionItem) bool {
+	return strings.TrimSpace(item.Documentation) != "" ||
+		source != nil && source.Documentation != nil && strings.TrimSpace(source.Documentation.Value) != ""
+}
+
+func (m *Model) resolveCompletionDocumentation(ctx context.Context, docID uint32, item editor.Completion,
+	source openidea.CompletionItem, language string) (documentationEntry, error) {
+	resolved, err := m.documentationResolveCompletion(ctx, docID, source)
+	if err == nil {
+		if resolved.Documentation == nil || strings.TrimSpace(resolved.Documentation.Value) == "" {
+			resolved.Documentation = source.Documentation
+		}
+		source = resolved
+	}
+	return documentationEntry{blocks: completionDocumentationBlocks(item, &source, language)}, err
 }
 
 func completionResolveKey(item *openidea.CompletionItem) string {
@@ -422,6 +429,15 @@ func (m *Model) smokeDocumentation(ctx context.Context, t *Tab, offset int) map[
 // positionDocumentation anchors the popup below the symbol's line in the
 // active editor, including when that editor is in a split.
 func (m *Model) positionDocumentation(t *Tab, view ui.Element) {
+	// MyGo closes its lookup internally for focus loss, pointer actions and
+	// other editor commands. Its renderer runs during editor.View only while
+	// the list is visible.
+	if !t.completion.lookupRendered && t.completion.selected != nil {
+		m.cancelCompletionTimers(t)
+		t.completion.open = false
+		t.completion.selected = nil
+	}
+	t.completion.lookupRendered = false
 	d := &m.documentation
 	if d.popup == nil || d.tab != t || m.tab() != t {
 		return
@@ -457,6 +473,24 @@ func (m *Model) documentationPopup(c *ui.Context, p *ui.Theme) {
 	} else if y+h > height-8 && d.anchor.Y-4-h > 8 {
 		y = d.anchor.Y - 4 - h
 	}
+	if lookup := d.tab.completion.lookupBounds; d.automatic && lookup.W > 0 {
+		left, right := lookup.X-12, width-lookup.X-lookup.W-12
+		above, below := lookup.Y-12, height-lookup.Y-lookup.H-12
+		switch {
+		case right >= min(w, 320):
+			w = min(w, right)
+			x, y = lookup.X+lookup.W+4, lookup.Y
+		case left >= min(w, 320):
+			w = min(w, left)
+			x, y = lookup.X-w-4, lookup.Y
+		case below >= above:
+			h = max(1, min(h, below))
+			x, y = lookup.X, lookup.Y+lookup.H+4
+		default:
+			h = max(1, min(h, above))
+			x, y = lookup.X, lookup.Y-h-4
+		}
+	}
 	oi := oiPaletteOf(p)
 	ui.Overlay(c, func() {
 		box := ui.Column(c.Key("documentation:popup")).Role(ui.RolePopup).Label("Documentation").Focusable().Bind(&d.focus).
@@ -464,7 +498,7 @@ func (m *Model) documentationPopup(c *ui.Context, p *ui.Theme) {
 			Width(w).Height(h).MinWidth(0).Clip().Background(oi.popup).Border(1, oi.borderStrong).
 			Radius(6).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.28))
 		box.Children(func() { m.drawDocumentation(c, p, v) })
-		if box.PressedOutside() || box.OverlayShortcut(0, ui.KeyEscape) {
+		if box.PressedOutside() || !d.automatic && box.OverlayShortcut(0, ui.KeyEscape) {
 			m.closeDocumentationPopup()
 			return
 		}

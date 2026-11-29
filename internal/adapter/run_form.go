@@ -193,6 +193,45 @@ func hasRunTypeForm(kind string) bool {
 	}
 }
 
+// missingRunTypeParams validates the visible fields of the native type form.
+// Configurations edited as legacy command lines keep their existing validation.
+func missingRunTypeParams(config *openidea.RunConfig) ConfigErrors {
+	form := RunTypeForm(config)
+	if form == nil {
+		return nil
+	}
+	var key, label string
+	switch config.Kind {
+	case "shell":
+		switch form["mode"] {
+		case "file":
+			key, label = "path", "Script path"
+		case "text":
+			key, label = "script", "Script text"
+		default:
+			key, label = "command", "Command"
+		}
+	case "program":
+		key, label = "program", "Executable"
+	case "npm", "bun":
+		if cmd := form["command"]; cmd == "" || cmd == "run" {
+			key, label = "script", "Script"
+		}
+	case "pytest":
+		key, label = "command", "Command"
+	case "go", "go-test":
+		key, label = "target", "Target"
+		if (config.Kind == "go-test" || form["goKind"] == "test") &&
+			form["scope"] == "file" && strings.Contains(form["target"], "|") {
+			return ConfigErrors{"target": "Select one Go test file"}
+		}
+	}
+	if key != "" && strings.TrimSpace(form[key]) == "" {
+		return ConfigErrors{key: label + " is required"}
+	}
+	return nil
+}
+
 func RunTypeOwnsWorkingDirectory(kind string) bool {
 	switch kind {
 	case "npm", "bun", "godot":
@@ -221,11 +260,7 @@ func mergedStringParams(params map[string]any, form map[string]string) map[strin
 		out[key] = value
 	}
 	for key, value := range form {
-		if value = strings.TrimSpace(value); value != "" {
-			out[key] = value
-		} else {
-			delete(out, key)
-		}
+		out[key] = value
 	}
 	return out
 }

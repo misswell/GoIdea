@@ -27,6 +27,19 @@ type nativeProjectWindow struct {
 	serverHome string
 }
 
+func (entry *nativeProjectWindow) projectLocation() string {
+	if location := entry.model.ProjectLocation(); location != "" {
+		return location
+	}
+	switch entry.model.Phase() {
+	case "", "server", "opening":
+		if location, remote := app.CanonicalRemoteProjectLocation(entry.root); remote {
+			return location
+		}
+	}
+	return ""
+}
+
 type nativeWindowHost struct {
 	base        app.Config
 	headless    bool
@@ -369,10 +382,23 @@ func (h *nativeWindowHost) prepareWorkspaceRestore(
 	}
 	records := make([]app.ProjectWindowRecord, 0, len(workspace.Windows))
 	for _, record := range workspace.Windows {
-		if record.Root != "" {
-			info, err := os.Stat(record.Root)
-			if err != nil || !info.IsDir() {
-				continue
+		if _, remote := app.CanonicalRemoteProjectLocation(record.Root); record.Root != "" && !remote {
+			// Older workspaces saved a remote window's server root in this
+			// record. Its per-window session still has the remote target.
+			sessionPath := h.base.SessionPath
+			if record.ID != "main" {
+				dir := filepath.Join(h.base.DataDir, "windows", record.ID)
+				sessionPath = secondaryProjectWindowConfig(h.base, dir, false).SessionPath
+			}
+			saved := app.LoadSession(sessionPath)
+			if saved.Root == record.Root && saved.Remote != nil {
+				record.Root = saved.ProjectLocation()
+			}
+			if _, remote := app.CanonicalRemoteProjectLocation(record.Root); !remote {
+				info, err := os.Stat(record.Root)
+				if err != nil || !info.IsDir() {
+					continue
+				}
 			}
 		}
 		records = append(records, record)
@@ -516,7 +542,6 @@ func (h *nativeWindowHost) projectWindows() []*nativeProjectWindow {
 		if entry.model == nil || entry.model.Root() == "" {
 			continue
 		}
-		entry.root = entry.model.Root()
 		windows = append(windows, entry)
 	}
 	return windows
@@ -726,7 +751,7 @@ func (h *nativeWindowHost) WorkspaceWindows(model *app.Model) []app.WorkspaceWin
 		windows = append(windows, app.WorkspaceWindow{
 			ID:       entry.id,
 			Title:    entry.model.WorkspaceTitle(),
-			Root:     entry.model.Root(),
+			Root:     entry.model.ProjectLocation(),
 			Branch:   entry.model.WorkspaceBranch(),
 			Group:    entry.group,
 			Selected: selected,
@@ -745,7 +770,7 @@ func (h *nativeWindowHost) OpenProjects(_ *app.Model) []app.WorkspaceWindow {
 		selected := entry.model == h.active
 		windows = append(windows, app.WorkspaceWindow{
 			ID: entry.id, Title: entry.model.WorkspaceTitle(),
-			Root: entry.model.Root(), Branch: entry.model.WorkspaceBranch(),
+			Root: entry.model.ProjectLocation(), Branch: entry.model.WorkspaceBranch(),
 			Selected: selected,
 		})
 	}
@@ -762,6 +787,12 @@ func (h *nativeWindowHost) FocusOpenProject(_ *app.Model, path string) bool {
 }
 
 func canonicalProjectPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if location, remote := app.CanonicalRemoteProjectLocation(path); remote {
+		return location
+	}
 	root, err := filepath.Abs(path)
 	if err != nil {
 		return filepath.Clean(path)
@@ -781,7 +812,7 @@ func (h *nativeWindowHost) projectWindowAt(path string) *nativeProjectWindow {
 		if entry == nil || entry.model == nil || entry.win == nil || entry.win.IsDestroyed() {
 			continue
 		}
-		if canonicalProjectPath(entry.model.Root()) == clean {
+		if canonicalProjectPath(entry.projectLocation()) == clean {
 			return entry
 		}
 	}
@@ -804,7 +835,7 @@ func (h *nativeWindowHost) focusProjectWindow(entry *nativeProjectWindow, files 
 	if len(files) > 0 {
 		paths := append([]string(nil), files...)
 		mygo.RunOnMain(func() {
-			if h.projectWindowAt(entry.model.Root()) != entry {
+			if h.projectWindowAt(entry.projectLocation()) != entry {
 				return
 			}
 			entry.model.OpenDroppedPaths(paths)
@@ -823,7 +854,7 @@ func (h *nativeWindowHost) WindowStateChanged(model *app.Model) {
 	if entry == nil {
 		return
 	}
-	root := model.Root()
+	root := entry.projectLocation()
 	changed := entry.root != root
 	entry.root = root
 	if changed || entry.group != 0 {
@@ -837,7 +868,7 @@ func (h *nativeWindowHost) workspaceSnapshot() app.ProjectWindowWorkspace {
 		Windows: make([]app.ProjectWindowRecord, 0, len(h.windows)),
 	}
 	for _, entry := range h.windows {
-		root := entry.model.Root()
+		root := entry.projectLocation()
 		entry.root = root
 		workspace.Windows = append(workspace.Windows, app.ProjectWindowRecord{
 			ID:    entry.id,
@@ -874,7 +905,8 @@ func (h *nativeWindowHost) OpenProjectInNewWindow(path string, files []string) b
 		h.focusProjectWindow(entry, files)
 		return true
 	}
-	entry := h.addWindow("", root, files, false)
+	_, remote := app.CanonicalRemoteProjectLocation(root)
+	entry := h.addWindow("", root, files, remote)
 	if entry == nil {
 		return false
 	}
