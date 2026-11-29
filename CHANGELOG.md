@@ -3,6 +3,10 @@
 The GitHub release notes, which **Help › What's New** shows, come from the
 `## <version>` section here. Every release needs one, or its build fails.
 
+## Unreleased
+
+- A failed remote project switch now returns to the previous remote connection.
+
 ## 0.1.50
 
 - Occurrence shortcuts keep selection direction and prompt before searching from the top.

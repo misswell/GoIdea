@@ -667,7 +667,7 @@ func (m *Model) startRemoteConnection(
 		}
 		run.transportAttempted = true
 		if err := m.mgr.UseTransport(ctx, backend.launcher()); err != nil {
-			localErr := m.mgr.UseLocal(ctx)
+			localErr := m.restorePreviousRemoteBackend(ctx, onRemote, previousBackend)
 			m.post(func() {
 				if state.generation != generation {
 					backend.closeForwards()
@@ -694,7 +694,7 @@ func (m *Model) startRemoteConnection(
 		progress(openidea.RemoteProgress{Stage: openidea.RemoteStageOpening})
 		info, err := m.openRemoteBackendProject(ctx, root)
 		if err != nil {
-			localErr := m.mgr.UseLocal(ctx)
+			localErr := m.restorePreviousRemoteBackend(ctx, onRemote, previousBackend)
 			backend.closeForwards()
 			m.post(func() {
 				if state.generation != generation {
@@ -1082,6 +1082,26 @@ func (m *Model) submitRemoteHostTrust() {
 			m.startRemoteConnection(target, requested, config)
 		})
 	}()
+}
+
+// restorePreviousRemoteBackend returns to the previous local or remote
+// backend after a remote switch fails. A remote-to-remote switch must not
+// strand the window on an unrelated local project.
+func (m *Model) restorePreviousRemoteBackend(
+	ctx context.Context,
+	onRemote bool,
+	previous *remoteBackend,
+) error {
+	if m == nil || m.mgr == nil {
+		return errors.New("The GoIDEA backend manager is unavailable.")
+	}
+	if !onRemote {
+		return m.mgr.UseLocal(ctx)
+	}
+	if previous == nil {
+		return errors.New("The previous remote backend is unavailable.")
+	}
+	return m.mgr.UseTransport(ctx, previous.launcher())
 }
 
 func (m *Model) restoreAfterRemoteFailure(previousRoot string, previousFiles []string) {

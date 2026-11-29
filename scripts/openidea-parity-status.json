@@ -1,6 +1,46 @@
 {
   "about": "The only place a GoIDEA status is raised in OPENIDEA_PARITY_MATRIX.md. Keys are kind:id; a non-missing status must carry evidence (a regression check id from REGRESSION_INDEX.json, a document, or a source path). Everything absent here is reported as missing. Start conservative: `partial` when only part of the OpenIDEA surface is proven, `integrated` when a gate check exercises it.",
   "items": {
+    "action:file.projectStructure": {
+      "status": "integrated",
+      "evidence": "internal/app/project_structure_actions.go accepts OpenIDEA's section argument and opens the native sheet; TestProjectStructureActionsOpenTheNativeSections drives Project, Modules and an unknown-section fallback through the registry"
+    },
+    "action:view.notifications": {
+      "status": "integrated",
+      "evidence": "internal/app/notifications.go maps view.notifications to the native Notifications dock; TestNotificationsActionTogglesTheNativeHistoryWindow opens, renders and closes the offscreen tool window through the registry command"
+    },
+    "action:view.quickSwitchScheme": {
+      "status": "integrated",
+      "evidence": "internal/app/quick_switch.go opens OpenIDEA's color-scheme, keymap and view-mode groups, and the color scheme list follows the native Settings runtime; TestQuickSwitchSchemeHasOpenIDEAGroups and TestQuickSwitchColorSchemesUseTheNativeRuntime cover the surface"
+    },
+    "action:view.resetZoom": {
+      "status": "integrated",
+      "evidence": "internal/app/appearance_runtime.go applies and persists IDE zoom; TestIDEOZoomUsesOpenIDEAStopsAndPersists renders the 100% reset and checks the stored preference"
+    },
+    "action:view.toggleStatusBar": {
+      "status": "integrated",
+      "evidence": "internal/app/appearance_runtime.go hides and restores the status bar; TestAppearanceToggleActionsChangeTheNativeWorkbench verifies that the rendered status disappears"
+    },
+    "action:view.toggleTheme": {
+      "status": "integrated",
+      "evidence": "internal/app/appearance_runtime.go toggles and persists dark or light appearance; TestViewAppearanceAndThemeActionsChangeOffscreenChrome exercises the registered action and rendered chrome"
+    },
+    "action:view.toggleToolWindowBars": {
+      "status": "integrated",
+      "evidence": "internal/app/appearance_runtime.go hides and restores the tool-window stripe; TestAppearanceToggleActionsChangeTheNativeWorkbench verifies the Project island moves when the stripe is hidden"
+    },
+    "action:view.toggleToolbar": {
+      "status": "integrated",
+      "evidence": "internal/app/appearance_runtime.go hides and restores the main toolbar; TestAppearanceToggleActionsChangeTheNativeWorkbench renders a toolbar action before and after the toggle"
+    },
+    "action:view.zoomIn": {
+      "status": "integrated",
+      "evidence": "internal/app/appearance_runtime.go advances OpenIDEA's IDE zoom stops; TestIDEOZoomUsesOpenIDEAStopsAndPersists verifies 100% to 110% in the rendered context"
+    },
+    "action:view.zoomOut": {
+      "status": "integrated",
+      "evidence": "internal/app/appearance_runtime.go reverses OpenIDEA's IDE zoom stops; TestIDEOZoomUsesOpenIDEAStopsAndPersists verifies the 125% to 110% transition"
+    },
     "setting:actionsOnSave.cleanup": {
       "status": "integrated",
       "evidence": "internal/app/save_actions_settings.go reads actionsOnSave.cleanup and runs the backend code-action cleanup step after optimize imports while Save Files is enabled; TestActionsOnSaveRunOptimizeImportsThenCleanup covers the ordered runtime path"

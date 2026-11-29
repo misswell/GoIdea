@@ -111,3 +111,26 @@ func TestViewAppearanceAndThemeActionsChangeOffscreenChrome(t *testing.T) {
 		t.Fatalf("stored view appearance = %+v theme=%q", stored.Appearance, stored.Theme)
 	}
 }
+
+func TestNotificationsActionTogglesTheNativeHistoryWindow(t *testing.T) {
+	m := &Model{}
+	tt := workbenchTester(t, m)
+	tt.Frame()
+	if tt.HasText("Notifications") {
+		t.Fatal("the notification history opened before the action")
+	}
+	if !m.RunCommand("view.notifications") {
+		t.Fatal("view.notifications is not registered")
+	}
+	tt.Frame()
+	if !tt.HasText("Notifications") {
+		t.Fatalf("view.notifications did not open its tool window: %q", tt.Texts())
+	}
+	if !m.RunCommand("view.notifications") {
+		t.Fatal("view.notifications could not close its tool window")
+	}
+	tt.Frame()
+	if tt.HasText("Notifications") {
+		t.Fatalf("view.notifications left its tool window open: %q", tt.Texts())
+	}
+}
