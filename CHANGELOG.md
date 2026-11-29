@@ -3,7 +3,7 @@
 The GitHub release notes, which **Help › What's New** shows, come from the
 `## <version>` section here. Every release needs one, or its build fails.
 
-## Unreleased
+## 0.1.50
 
 - Occurrence shortcuts keep selection direction and prompt before searching from the top.
 - Pull Requests keeps review tabs open and supports selecting a range for a comment.
