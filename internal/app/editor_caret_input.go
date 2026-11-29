@@ -76,6 +76,9 @@ func (m *Model) editorCaretInput(t *Tab, ev ui.InputEvent) bool {
 	if m.vimInput(t, ev) {
 		return true
 	}
+	if m.noCommandEditorInput(t, ev) {
+		return true
+	}
 	if m.completionInput(t, ev) {
 		return true
 	}
@@ -379,4 +382,33 @@ func (m *Model) takeEditorDroppedFiles(view ui.Element) []string {
 		return nil
 	}
 	return dropped
+}
+
+// noCommandEditorInput routes masked editor commands through the native
+// registry from the focused editor's input callback. This preserves OpenIDEA
+// bindings that collide with MyGo defaults, such as Ctrl+G for Go to Line.
+func (m *Model) noCommandEditorInput(t *Tab, ev ui.InputEvent) bool {
+	if t == nil || t.state == nil || ev.Kind != ui.InputKeyDown || m.tab() != t {
+		return false
+	}
+	for id, command := range keymapEditorCommands {
+		if command != editor.NoCommand {
+			continue
+		}
+		action, ok := actionGet(id)
+		if !ok || !action.usable(m) || action.KeyWhen != nil && !action.KeyWhen(m) {
+			continue
+		}
+		for _, binding := range m.KeymapBindings(id) {
+			strokes, ok := keymapInputStrokes(binding)
+			if !ok || len(strokes) != 1 {
+				continue
+			}
+			stroke := strokes[0]
+			if stroke.Mods == ev.Mods && stroke.Key == ev.Key && m.RunCommand(id) {
+				return true
+			}
+		}
+	}
+	return false
 }
