@@ -7,6 +7,8 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
+// NoCommand gives the window dispatcher precedence over an intrinsic editor
+// shortcut, such as Ctrl+G for MyGo's Go to Line.
 var keymapEditorCommands = map[string]editor.Command{
 	"edit.undo":                          editor.Undo,
 	"edit.redo":                          editor.Redo,
@@ -23,6 +25,8 @@ var keymapEditorCommands = map[string]editor.Command{
 	"code.moveStatementUp":               editor.MoveLinesUp,
 	"code.moveStatementDown":             editor.MoveLinesDown,
 	"code.joinLines":                     editor.JoinLines,
+	"code.addCaretNextOccurrence":        editor.NoCommand,
+	"code.selectAllOccurrences":          editor.NoCommand,
 	"code.extendSelection":               editor.SelectLarger,
 	"code.shrinkSelection":               editor.SelectSmaller,
 	"code.fold":                          editor.Fold,
@@ -101,7 +105,7 @@ func editorBindingCandidatesFor(
 		}
 		for _, binding := range actions[i].Bindings {
 			strokes, ok := keymapInputStrokes(binding)
-			if !ok {
+			if !ok || command == editor.NoCommand && len(strokes) > 1 {
 				continue
 			}
 			entry := editor.Binding{
