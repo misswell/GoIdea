@@ -10,6 +10,7 @@ import (
 )
 
 func TestNextOccurrenceShortcutKeepsWholeWordsAndWaitsBeforeWrapping(t *testing.T) {
+	requireDarwinKeymap(t)
 	text := "词$ 词$Suffix 词$ 词$"
 	start := strings.Index(text, " 词$ 词$") + 1
 	tab := editorTab(text, start+len("词$"))
