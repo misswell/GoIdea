@@ -15,6 +15,7 @@ func TestNextOccurrenceShortcutKeepsWholeWordsAndWaitsBeforeWrapping(t *testing.
 	tab := editorTab(text, start+len("词$"))
 	tab.editorFocused = true
 	m := &Model{tabs: []*Tab{tab}, prefs: Preferences{KeymapPreset: "intellij-macos"}}
+	tab.state.OnInput = func(ev ui.InputEvent) bool { return m.editorCaretInput(tab, ev) }
 	m.applyKeymapPreferences()
 	view := ui.NewTester(func(c *ui.Context) {
 		m.shortcuts(c)
