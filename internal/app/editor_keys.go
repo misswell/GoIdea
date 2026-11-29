@@ -194,6 +194,8 @@ func (m *Model) dispatchEditorActionGapShortcuts(c *ui.Context) bool {
 }
 
 var editorActionGapShortcutIDs = []string{
+	"code.addCaretNextOccurrence",
+	"code.selectAllOccurrences",
 	"find.popup.nextResult",
 	"find.popup.previousResult",
 	"find.popup.openResult",
